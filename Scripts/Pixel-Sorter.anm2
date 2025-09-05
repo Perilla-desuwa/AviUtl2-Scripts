@@ -1,0 +1,191 @@
+--select@method:方法=0,Even-Odd=0
+--track@_thresholdL:阈值L,0,100,50,0.1
+--track@_thresholdH:阈值H,0,100,50,0.1
+--select@direction:方向=0,上=0,左=1,下=2,右=3
+--select@trans:透明度=0,锁定=0,跟随=1,仅不透明=2
+--check@contain_threshold:包含阈值,0
+--check@show_area:显示范围,0
+
+--[[computeshader@even_odd:
+Texture2D<float4> texIn  : register(t0);
+RWTexture2D<float4> texOut : register(u0);
+
+cbuffer SortParams : register(b0)
+{
+    float2 DirectionF;   // (1,0)=横向, (0,1)=纵向
+    float JF;
+    float ThresholdL;
+    float ThresholdH;
+    float Flag;
+    float TransMode;
+    float TextureWidthF;
+    float TextureHeightF;
+};
+
+[numthreads(32, 32, 1)]
+void even_odd(uint3 DTid : SV_DispatchThreadID)
+{
+    uint2 pos = DTid.xy;
+    uint J = (uint)(JF+0.5);
+
+    if (DirectionF.y != 0){
+        if (pos.y % 2 == J) return;
+    }else if (DirectionF.x != 0) {
+        if (pos.x % 2 == J) return;
+    }else{
+        return;    
+    }
+
+    int texW = (uint)(TextureWidthF + 0.5);
+    int texH = (uint)(TextureHeightF + 0.5);
+
+    int2 dir = int2(DirectionF);
+    int2 pair = pos + dir;
+
+    if (DirectionF.y != 0){
+        if (pair.y > texH - 1) return;
+        if (pair.y < 0) return;
+    }else if (DirectionF.x != 0) {
+        if (pair.x > texW - 1) return;
+        if (pair.x < 0) return;
+    }  
+
+    float4 selfCol = texIn.Load(int3(pos,0));
+    float4 pairCol = texIn.Load(int3(pair,0));
+    texOut[pos] = selfCol;
+    texOut[pair] = pairCol;
+
+    if(selfCol.a==0) return;
+    if(TransMode==2){
+        if(!(selfCol.a==1)) return;
+    }
+
+    float selfL = min(dot(selfCol.rgb, float3(0.299,0.587,0.114))/selfCol.a,1);
+    
+    if(Flag==0){
+        if(!(selfL<ThresholdH&&selfL>ThresholdL)) return;
+    }else{
+        if(!(selfL<=ThresholdH&&selfL>=ThresholdL)) return;
+    }
+    if(pairCol.a==0) return;
+    if(TransMode==2){
+        if(!(pairCol.a==1)) return;
+    }
+    float pairL = min(dot(pairCol.rgb, float3(0.299,0.587,0.114))/pairCol.a,1);
+    if(Flag==0){
+        if(!(pairL<ThresholdH&&pairL>ThresholdL)) return;
+    }else{
+        if(!(pairL<=ThresholdH&&pairL>=ThresholdL)) return;
+    }
+    if(pairL<=selfL) return;
+    if(TransMode==0){
+        texOut[pos] = float4(pairCol.rgb,selfCol.a);
+        texOut[pair] = float4(selfCol.rgb,pairCol.a);
+    }else if(TransMode==1||TransMode==2){
+        texOut[pos] = pairCol;
+        texOut[pair] = selfCol;
+    }
+}
+]]
+
+--[[computeshader@show_area:
+Texture2D<float4> texIn  : register(t0);
+RWTexture2D<float4> texOut : register(u0);
+
+cbuffer SortParams : register(b0)
+{
+    float2 DirectionF;   // (1,0)=横向, (0,1)=纵向
+    float J;
+    float ThresholdL;
+    float ThresholdH;
+    float Flag;
+    float TransMode;
+    float TextureWidthF;
+    float TextureHeightF;
+};
+
+[numthreads(32, 32, 1)]
+void show_area(uint3 DTid : SV_DispatchThreadID)
+{
+    uint2 pos = DTid.xy;
+
+    float4 selfCol = texIn.Load(int3(pos,0));
+    if(selfCol.a==0) return;
+    float selfL = min(dot(selfCol.rgb, float3(0.299,0.587,0.114))/selfCol.a,1);
+    if(TransMode==2){
+        if(!(selfCol.a==1)) return;
+    }
+    if(Flag==0){
+        if(!(selfL<ThresholdH&&selfL>ThresholdL)) return;
+    }else{
+        if(!(selfL<=ThresholdH&&selfL>=ThresholdL)) return;
+    }
+        
+    texOut[pos] = float4(selfL,0,0,selfCol.a);
+}
+]]
+
+
+local dX, dY = 0, 0
+if     (direction == 0) then dY = 1
+elseif (direction == 1) then dX = 1
+elseif (direction == 2) then dY = -1
+elseif (direction == 3) then dX = -1
+end
+
+local w, h = obj.getpixel()
+obj.setoption("drawtarget", "tempbuffer", w, h)
+obj.draw()
+
+local thresholdL = (_thresholdL / 100) ^ 2.2
+local thresholdH = (_thresholdH / 100) ^ 2.2
+
+local maxLen = (dY == 0) and w or h
+local j=0
+local k=0
+local N=32
+if (show_area==0) then
+    -- 这里垃圾回收似乎有一些奇怪，导致如果computeshader的读和写是同一个buffer，或者
+    -- 读buffer1写进buffer2，再把buffer2拷贝回buffer1，都会导致显存瞬间占满速度下降。
+    -- 所以这里交替“读obj，写进tmpbuffer”和“读tmpbuffer写进obj”，速度明显变快了
+    while k < maxLen do
+        if(j==0) then
+            obj.computeshader(
+                "even_odd",
+                "tempbuffer",
+                "object",
+                {dX, dY, j, thresholdL, thresholdH, contain_threshold, trans, w, h},
+                math.ceil(w / N),
+                math.ceil(h / N),
+                1
+            )
+        else
+            obj.computeshader(
+                "even_odd",
+                "object",
+                "tempbuffer",
+                {dX, dY, j, thresholdL, thresholdH, contain_threshold, trans, w, h},
+                math.ceil(w / N),
+                math.ceil(h / N),
+                1
+            )
+        end
+        j = (j + 1)%2
+        k = k + 1
+    end
+    if (j==1) then
+        obj.load("tempbuffer")
+    end
+elseif(show_area==1) then
+    obj.computeshader(
+            "show_area",
+            "tempbuffer",
+            "tempbuffer",
+            {dX, dY, j, thresholdL, thresholdH, contain_threshold, trans, w, h},
+            math.ceil(w / N),
+            math.ceil(h / N),
+            1
+        )
+    obj.load("tempbuffer")
+end
+

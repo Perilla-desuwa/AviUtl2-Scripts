@@ -1,0 +1,127 @@
+--select@maxmin:操作=0,最大值=0,最小值=1
+--track@radius:半径,0,1000,0,1
+--select@channel:通道=0,颜色=0,Alpha和颜色=1,R=2,G=3,B=4,Alpha=5
+--select@direction:方向=0,水平=0,垂直=1,水平和垂直=2
+--check@preserve_edge:不要收缩边缘,0
+
+--[[pixelshader@rowmaxmin:
+Texture2D tex : register(t0);
+cbuffer Params : register(b0)
+{
+    float2 size;
+    float radius;
+    float maxmin;
+    float4 channelSelect;
+    float preserve_edge;
+};
+
+float4 demultiply(float4 col)
+{
+    if (col.a > 0){
+        col.rgb /= col.a;
+    }
+    return col;
+}
+
+float4 premultiply(float4 col)
+{
+    col.rgb *= col.a;
+    return col;
+}
+
+float4 rowmaxmin(float4 pos : SV_Position) : SV_Target
+{
+    float4 self = demultiply(tex[int2(pos.xy)]);
+    float4 selfNew = self;
+    for (int i = -radius; i <= radius; i++){
+        int2 neighborPos = int2(clamp(pos.xy + int2(i,0),int2(0,0),size-1));
+        float4 neighbor = demultiply(tex[neighborPos]);
+        if (maxmin==0) {
+            selfNew=neighbor>selfNew?neighbor:selfNew;
+        }else{
+            selfNew=neighbor<selfNew?neighbor:selfNew;
+        }
+    }
+    if (preserve_edge && self.a==1){
+        selfNew.a=1;
+    }
+    return premultiply(channelSelect==1?selfNew:self);
+}
+]]
+
+--[[pixelshader@colmaxmin:
+Texture2D tex : register(t0);
+cbuffer Params : register(b0)
+{
+    float2 size;
+    float radius;
+    float maxmin;
+    float4 channelSelect;
+    float preserve_edge;
+};
+
+float4 demultiply(float4 col)
+{
+    if (col.a > 0){
+        col.rgb /= col.a;
+    }
+    return col;
+}
+
+float4 premultiply(float4 col)
+{
+    col.rgb *= col.a;
+    return col;
+}
+
+float4 colmaxmin(float4 pos : SV_Position) : SV_Target
+{
+    float4 self = demultiply(tex[int2(pos.xy)]);
+    float4 selfNew = self;
+    for (int i = -radius; i <= radius; i++){
+        int2 neighborPos = int2(clamp(pos.xy + int2(0,i),int2(0,0),size-1));
+        float4 neighbor = tex[neighborPos];
+        if (maxmin==0) {
+            selfNew=neighbor>selfNew?neighbor:selfNew;
+        }else{
+            selfNew=neighbor<selfNew?neighbor:selfNew;
+        }
+    }
+    if (preserve_edge && self.a==1){
+        selfNew.a=1;
+    }
+    return premultiply(channelSelect==1?selfNew:self);
+}
+]]
+
+local channelSelect = {0.0,0.0,0.0,0.0}
+
+if channel == 0 then
+    channelSelect = {1,1,1,0}
+elseif channel == 1 then
+    channelSelect = {1,1,1,1}
+else
+    channelSelect[channel-1]=1
+end
+
+local w,h=obj.getpixel()
+
+local params={
+    w,h,
+    radius,
+    maxmin,
+    channelSelect[1],
+    channelSelect[2],
+    channelSelect[3],
+    channelSelect[4],
+    preserve_edge
+}
+
+if direction == 0 then
+    obj.pixelshader("rowmaxmin","object","object",params)
+elseif direction == 1 then
+    obj.pixelshader("colmaxmin","object","object",params)
+elseif direction == 2 then
+    obj.pixelshader("rowmaxmin","object","object",params)
+    obj.pixelshader("colmaxmin","object","object",params)
+end
